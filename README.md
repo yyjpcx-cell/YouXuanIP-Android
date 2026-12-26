@@ -1,6 +1,6 @@
 # YouXuanIP Android
 
-原生 Android 优选 IP 工具（Kotlin + Jetpack Compose），最低支持 Android 10（API 29）。
+原生 Android 优选 IP 工具 v3.0（Kotlin + Jetpack Compose），最低支持 Android 10（API 29）。
 
 ## 当前实现
 
@@ -18,7 +18,7 @@
 
 ## 构建与下载
 
-推送到 main 或手动运行 Actions 后，在仓库 **Actions → Android Build → Artifacts** 下载 APK。推送版本标签（例如 `v0.2.0`）会尝试创建 GitHub Release 并附加 APK。
+推送到 main 或手动运行 Actions 后，在仓库 **Actions → Android Build → Artifacts** 下载 APK。推送版本标签（例如 `v3.0`）会尝试创建 GitHub Release 并附加 APK。
 
 ## 当前限制
 
