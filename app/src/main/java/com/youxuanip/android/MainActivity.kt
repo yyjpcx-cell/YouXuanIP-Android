@@ -118,7 +118,8 @@ private fun YouXuanScreen() {
                     val array = config.optJSONArray("favorites") ?: org.json.JSONArray()
                     for (i in 0 until array.length()) add(array.optString(i))
                 }
-                saveFavorites(imported)
+                favorites = imported
+                prefs.edit().putStringSet(KEY_FAVORITES, imported).apply()
                 message = "配置导入成功：收藏 ${imported.size} 个 IP"
             }.onFailure { message = "配置导入失败：${it.message}" }
         }
