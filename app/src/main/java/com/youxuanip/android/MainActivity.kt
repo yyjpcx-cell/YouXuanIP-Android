@@ -556,14 +556,14 @@ private fun YouXuanScreen() {
                         }) { Text(if (running) "测试中…" else "自动扫描") }
                         OutlinedButton(enabled = !running, modifier = Modifier.weight(1f), onClick = {
                     scope.launch { scanCustomInput() }
-                        }) { Text("测试输入 IP") }
+                        }) { Text("测试 IP / TXT") }
                     }
                     OutlinedButton(enabled = !running, modifier = Modifier.fillMaxWidth(), onClick = { results = emptyList(); message = "当前结果已清空" }) { Text("清空") }
                 }
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !running, modifier = Modifier.weight(1f), onClick = { scope.launch { try { message = "正在获取 Cloudflare 官方 IPv4 网段…"; runScan(expandRanges(loadRanges())) } catch (e: Exception) { message = "获取网段失败：${e.message}" } } }) { Text(if (running) "测试中…" else "自动扫描") }
-                    OutlinedButton(enabled = !running, modifier = Modifier.weight(1f), onClick = { scope.launch { scanCustomInput() } }}) { Text("测试输入 IP") }
+                    OutlinedButton(enabled = !running, modifier = Modifier.weight(1f), onClick = { scope.launch { scanCustomInput() } }) { Text("测试 IP / TXT") }
                     OutlinedButton(enabled = !running, onClick = { results = emptyList(); message = "当前结果已清空" }) { Text("清空") }
                 }
             }
