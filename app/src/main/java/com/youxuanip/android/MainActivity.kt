@@ -177,13 +177,13 @@ private fun YouXuanScreen() {
             connection.readTimeout = 30000
             val bytes = if (upload) ByteArray(1_000_000) else null
             try {
+                val start = System.nanoTime()
                 if (upload) {
                     connection.requestMethod = "POST"
                     connection.doOutput = true
                     connection.setRequestProperty("Content-Type", "application/octet-stream")
                     connection.outputStream.use { it.write(bytes!!) }
                 }
-                val start = System.nanoTime()
                 val stream = connection.inputStream
                 var total = 0L
                 stream.use { input ->
@@ -240,7 +240,7 @@ private fun YouXuanScreen() {
                     }
                 }) { Text(if (running) "测试中…" else "自动扫描") }
                 OutlinedButton(enabled = !running, onClick = {
-                    val ips = Regex("""(?:\\d{1,3}\\.){3}\\d{1,3}""").findAll(customText).map { it.value }
+                    val ips = Regex("""(?:\d{1,3}\.){3}\d{1,3}""").findAll(customText).map { it.value }
                         .filter { ip -> ip.split(".").all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } }.toList()
                     scope.launch { runScan(ips) }
                 }) { Text("测试输入 IP") }
