@@ -217,6 +217,69 @@ private fun YouXuanScreen() {
         } catch (_: Exception) { item }
     }
 
+    // 支持直接输入 IPv4，也支持粘贴一个或多个 TXT 订阅地址。
+    suspend fun resolveCustomInput(rawText: String): List<String> = withContext(Dispatchers.IO) {
+        val ipPattern = Regex("""(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])""")
+        val found = linkedSetOf<String>()
+        fun collectIps(text: String) {
+            ipPattern.findAll(text).forEach { match ->
+                val ip = match.value
+                if (ip.split(".").all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }) found += ip
+            }
+        }
+        collectIps(rawText)
+        val urls = Regex("""https?://[^\s,，]+""", RegexOption.IGNORE_CASE)
+            .findAll(rawText).map { it.value.trimEnd(')', ']', '}', '>', '，', ',', '。', ';') }.distinct().toList()
+        urls.forEach { address ->
+            val parsed = URL(address)
+            require(parsed.protocol.equals("http", true) || parsed.protocol.equals("https", true)) { "仅支持 HTTP/HTTPS TXT 地址" }
+            val connection = (parsed.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "YouXuanIP-Android/0.4")
+                setRequestProperty("Accept", "text/plain,*/*")
+            }
+            try {
+                val code = connection.responseCode
+                require(code in 200..299) { "TXT 下载失败（HTTP " + code + "）：" + address }
+                val body = connection.inputStream.use { input ->
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        require(total <= 2 * 1024 * 1024) { "TXT 文件超过 2 MiB 限制：" + address }
+                        output.write(buffer, 0, n)
+                    }
+                    output.toByteArray().toString(Charsets.UTF_8)
+                }
+                collectIps(body)
+            } finally { connection.disconnect() }
+        }
+        found.toList()
+    }
+
+    suspend fun scanCustomInput() {
+        if (running) return
+        running = true
+        try {
+            val hasUrl = Regex("""https?://[^\s,，]+""", RegexOption.IGNORE_CASE).containsMatchIn(customText)
+            message = if (hasUrl) "正在下载 TXT 地址并提取 IPv4…" else "正在识别输入的 IPv4 地址…"
+            val ips = resolveCustomInput(customText)
+            if (ips.isEmpty()) {
+                message = "TXT 下载完成，但没有识别到有效 IPv4 地址"
+                return
+            }
+            message = "已识别 " + ips.size + " 个 IP，开始连通性测试…"
+            runScan(ips)
+        } catch (e: Exception) {
+            message = "读取 TXT / IP 失败：" + (e.message ?: "网络错误")
+        } finally { running = false }
+    }
+
     suspend fun runScan(ips: List<String>) {
         if (ips.isEmpty()) { message = "没有识别到有效 IPv4 地址"; return }
         running = true
@@ -475,7 +538,7 @@ private fun YouXuanScreen() {
                 value = customText,
                 onValueChange = { customText = it; prefs.edit().putString("custom_ips", it).apply() },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("自定义 IP（支持多行或逗号分隔）") },
+                label = { Text("自定义 IP / TXT 地址（支持多行、逗号或 URL）") },
                 minLines = 2,
                 maxLines = 4
             )
@@ -492,9 +555,7 @@ private fun YouXuanScreen() {
                     }
                         }) { Text(if (running) "测试中…" else "自动扫描") }
                         OutlinedButton(enabled = !running, modifier = Modifier.weight(1f), onClick = {
-                    val ips = Regex("""(?:\d{1,3}\.){3}\d{1,3}""").findAll(customText).map { it.value }
-                        .filter { ip -> ip.split(".").all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } }.toList()
-                    scope.launch { runScan(ips) }
+                    scope.launch { scanCustomInput() }
                         }) { Text("测试输入 IP") }
                     }
                     OutlinedButton(enabled = !running, modifier = Modifier.fillMaxWidth(), onClick = { results = emptyList(); message = "当前结果已清空" }) { Text("清空") }
@@ -502,7 +563,7 @@ private fun YouXuanScreen() {
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !running, modifier = Modifier.weight(1f), onClick = { scope.launch { try { message = "正在获取 Cloudflare 官方 IPv4 网段…"; runScan(expandRanges(loadRanges())) } catch (e: Exception) { message = "获取网段失败：${e.message}" } } }) { Text(if (running) "测试中…" else "自动扫描") }
-                    OutlinedButton(enabled = !running, modifier = Modifier.weight(1f), onClick = { val ips = Regex("""(?:\\d{1,3}\\.){3}\\d{1,3}""").findAll(customText).map { it.value }.filter { ip -> ip.split(".").all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } }.toList(); scope.launch { runScan(ips) } }) { Text("测试输入 IP") }
+                    OutlinedButton(enabled = !running, modifier = Modifier.weight(1f), onClick = { scope.launch { scanCustomInput() } }}) { Text("测试输入 IP") }
                     OutlinedButton(enabled = !running, onClick = { results = emptyList(); message = "当前结果已清空" }) { Text("清空") }
                 }
             }
