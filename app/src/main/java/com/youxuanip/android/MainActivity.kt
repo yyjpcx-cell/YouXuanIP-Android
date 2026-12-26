@@ -468,12 +468,9 @@ private fun YouXuanScreen() {
         }
     }
 
-    // 两阶段测速：4 MiB 快速初筛；达到 30 Mbps 的候选 IP 再用 16 MiB 精确复测。
-    // 请求大小与实际采样量一致，避免请求近 100 MiB 后提前关闭连接。
+    // 固定使用 50 MiB（约 50 MB）下载采样，统一测速口径；最长等待 60 秒。
     suspend fun measureIpDownload(ip: String): Double {
-        val quickMbps = measureIpDownloadSample(ip, 4L * 1024L * 1024L, 12_000L)
-        if (quickMbps < 30.0) return quickMbps
-        return measureIpDownloadSample(ip, 16L * 1024L * 1024L, 12_000L)
+        return measureIpDownloadSample(ip, 50L * 1024L * 1024L, 60_000L)
     }
     val visibleItems = when (tab) {
         "收藏" -> results.filter { result -> result.ip in favorites } + history.filter { historic -> historic.ip in favorites && results.none { result -> result.ip == historic.ip } }
