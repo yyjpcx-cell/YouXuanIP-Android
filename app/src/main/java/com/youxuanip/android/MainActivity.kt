@@ -337,9 +337,10 @@ private fun YouXuanScreen() {
             }
             Column(
                 Modifier.weight(1f).fillMaxHeight().padding(
-                    horizontal = if (wideWindow) 24.dp else 16.dp,
+                    horizontal = if (wideWindow) 24.dp else 12.dp,
                     vertical = 12.dp
-                )
+                ).widthIn(max = 900.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (!wideWindow) {
                     Text("优选IP", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -385,11 +386,10 @@ private fun YouXuanScreen() {
                 minLines = 2,
                 maxLines = 4
             )
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(enabled = !running, onClick = {
+            if (maxWidth < 380.dp) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !running, modifier = Modifier.weight(1f), onClick = {
                     scope.launch {
                         try {
                             message = "正在获取 Cloudflare 官方 IPv4 网段…"
@@ -397,13 +397,21 @@ private fun YouXuanScreen() {
                             runScan(ips)
                         } catch (e: Exception) { message = "获取网段失败：${e.message}" }
                     }
-                }) { Text(if (running) "测试中…" else "自动扫描") }
-                OutlinedButton(enabled = !running, onClick = {
+                        }) { Text(if (running) "测试中…" else "自动扫描") }
+                        OutlinedButton(enabled = !running, modifier = Modifier.weight(1f), onClick = {
                     val ips = Regex("""(?:\d{1,3}\.){3}\d{1,3}""").findAll(customText).map { it.value }
                         .filter { ip -> ip.split(".").all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } }.toList()
                     scope.launch { runScan(ips) }
-                }) { Text("测试输入 IP") }
-                OutlinedButton(enabled = !running, onClick = { results = emptyList(); message = "当前结果已清空" }) { Text("清空") }
+                        }) { Text("测试输入 IP") }
+                    }
+                    OutlinedButton(enabled = !running, modifier = Modifier.fillMaxWidth(), onClick = { results = emptyList(); message = "当前结果已清空" }) { Text("清空") }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !running, modifier = Modifier.weight(1f), onClick = { scope.launch { try { message = "正在获取 Cloudflare 官方 IPv4 网段…"; runScan(expandRanges(loadRanges())) } catch (e: Exception) { message = "获取网段失败：${e.message}" } } }) { Text(if (running) "测试中…" else "自动扫描") }
+                    OutlinedButton(enabled = !running, modifier = Modifier.weight(1f), onClick = { val ips = Regex("""(?:\\d{1,3}\\.){3}\\d{1,3}""").findAll(customText).map { it.value }.filter { ip -> ip.split(".").all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } }.toList(); scope.launch { runScan(ips) } }) { Text("测试输入 IP") }
+                    OutlinedButton(enabled = !running, onClick = { results = emptyList(); message = "当前结果已清空" }) { Text("清空") }
+                }
             }
         } else if (tab == "测速") {
             Text("Cloudflare 网络测速", fontWeight = FontWeight.SemiBold)
@@ -494,57 +502,77 @@ private fun YouXuanIpCard(
     onFavorite: () -> Unit
 ) {
     var expanded by remember(item.ip) { mutableStateOf(false) }
-    val latency = item.latencyMs
-    val available = latency != null
-    val accent = if (available) Color(0xFF20B86A) else Color(0xFFDB6262)
-    Column(
-        Modifier.fillMaxWidth().padding(vertical = 5.dp)
-            .border(1.6.dp, Brush.linearGradient(listOf(Color(0xFF9B5DE5), Color(0xFF29A8E0), Color(0xFF25B77A))), RoundedCornerShape(22.dp))
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(22.dp))
-            .padding(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = selected, onCheckedChange = onSelect, modifier = Modifier.size(36.dp))
-            Spacer(Modifier.width(9.dp))
-            Text("#$rank", modifier = Modifier.background(Color(0xFFFFD36A), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 5.dp), fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(8.dp))
-            Text(if (available) "可用" else "不可用", color = accent, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(8.dp))
-            Text("${item.ip}:${443}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(if (available) "复测通过" else "待复测", color = accent, style = MaterialTheme.typography.labelMedium)
-            Text("TCP 连通性", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
-        }
-        Text("入口/出口地区：${item.location.ifBlank { "未知地区" }}", modifier = Modifier.padding(top = 8.dp), fontWeight = FontWeight.Medium)
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp).background(Color(0xFFE6E6E6), RoundedCornerShape(14.dp)).padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            MetricCell("延迟", latency?.let { "$it ms" } ?: "--", Color(0xFF2588D8))
-            MetricCell("下载", downloadMbps?.let { String.format("%.2f Mbps", it) } ?: if (speedTesting) "测速中" else "未测速", Color(0xFF9B5DE5))
-            MetricCell("丢包", "--", Color(0xFF25A879))
-            MetricCell("评分", latency?.let { "${(100 - it / 5).coerceIn(0, 100)}" } ?: "--", Color(0xFFE0A52C))
-        }
-        Spacer(Modifier.height(9.dp))
-        Text("下载测速：需执行独立测速", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-        LinearProgressIndicator(progress = { if (available) (1f - (latency!!.toFloat() / 300f)).coerceIn(0.05f, 1f) else 0f }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), color = accent)
-        Text("验证：TCP 端口连通性（当前未执行 TLS/持续下载验证）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 8.dp))
-        Text("网络类型：公网 IP    来源：扫描结果", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 5.dp))
-        if (item.isp.isNotBlank()) Text("运营商：${item.isp}", style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.align(Alignment.Start)) { Text(if (expanded) "收起详情 ▲" else "查看详情（入口 / 落地 / IP 信息） ▼") }
-        if (expanded) {
-            Text("IP：${item.ip}\n国家/地区：${item.location.ifBlank { "未知" }}\n运营商：${item.isp.ifBlank { "未知" }}\n检测状态：${item.status}", style = MaterialTheme.typography.bodySmall)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            OutlinedButton(onClick = onCopy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("复制") }
-            OutlinedButton(onClick = onRetest, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("重复测") }
-            OutlinedButton(enabled = !speedTesting, onClick = onSpeed, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(if (speedTesting) "测速中" else "测速") }
-            OutlinedButton(onClick = onFavorite, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(if (favorite) "已收藏" else "收藏") }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 370.dp
+        val latency = item.latencyMs
+        val available = latency != null
+        val accent = if (available) Color(0xFF20B86A) else Color(0xFFDB6262)
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                .border(1.6.dp, Brush.linearGradient(listOf(Color(0xFF9B5DE5), Color(0xFF29A8E0), Color(0xFF25B77A))), RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(22.dp))
+                .padding(if (compact) 11.dp else 14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = selected, onCheckedChange = onSelect, modifier = Modifier.size(36.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("#$rank", modifier = Modifier.background(Color(0xFFFFD36A), RoundedCornerShape(8.dp)).padding(horizontal = 9.dp, vertical = 5.dp), fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(7.dp))
+                Text(if (available) "可用" else "不可用", color = accent, fontWeight = FontWeight.Bold)
+                if (!compact) {
+                    Spacer(Modifier.width(7.dp))
+                    Text("${item.ip}:443", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 2)
+                }
+            }
+            if (compact) {
+                Text("${item.ip}:443", fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 5.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (available) "复测通过" else "待复测", color = accent, style = MaterialTheme.typography.labelMedium)
+                Text("TCP 连通性", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
+            }
+            Text("入口/出口地区：${item.location.ifBlank { "未知地区" }}", modifier = Modifier.padding(top = 8.dp), fontWeight = FontWeight.Medium)
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp).background(Color(0xFFE6E6E6), RoundedCornerShape(14.dp)).padding(if (compact) 7.dp else 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                MetricCell("延迟", latency?.let { "$it ms" } ?: "--", Color(0xFF2588D8), Modifier.weight(1f))
+                MetricCell("下载", downloadMbps?.let { String.format("%.2f Mbps", it) } ?: if (speedTesting) "测速中" else "未测速", Color(0xFF9B5DE5), Modifier.weight(1f))
+                MetricCell("丢包", "--", Color(0xFF25A879), Modifier.weight(1f))
+                MetricCell("评分", latency?.let { "${(100 - it / 5).coerceIn(0, 100)}" } ?: "--", Color(0xFFE0A52C), Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(9.dp))
+            Text(if (downloadMbps == null) "下载测速：点击下方测速按钮执行独立测速" else "下载测速：${String.format("%.2f Mbps", downloadMbps)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+            LinearProgressIndicator(progress = { if (available) (1f - (latency!!.toFloat() / 300f)).coerceIn(0.05f, 1f) else 0f }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), color = accent)
+            Text("验证：TCP 端口连通性（TLS/持续下载状态以测速结果为准）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 8.dp))
+            Text("网络类型：公网 IP    来源：扫描结果", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 5.dp))
+            if (item.isp.isNotBlank()) Text("运营商：${item.isp}", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.align(Alignment.Start)) { Text(if (expanded) "收起详情 ▲" else "查看详情（入口 / 落地 / IP 信息） ▼") }
+            if (expanded) {
+                Text("IP：${item.ip}\n国家/地区：${item.location.ifBlank { "未知" }}\n运营商：${item.isp.ifBlank { "未知" }}\n检测状态：${item.status}", style = MaterialTheme.typography.bodySmall)
+            }
+            if (compact) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = onCopy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 2.dp)) { Text("复制") }
+                    OutlinedButton(onClick = onRetest, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 2.dp)) { Text("重复测") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(enabled = !speedTesting, onClick = onSpeed, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 2.dp)) { Text(if (speedTesting) "测速中" else "测速") }
+                    OutlinedButton(onClick = onFavorite, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 2.dp)) { Text(if (favorite) "已收藏" else "收藏") }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    OutlinedButton(onClick = onCopy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("复制") }
+                    OutlinedButton(onClick = onRetest, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("重复测") }
+                    OutlinedButton(enabled = !speedTesting, onClick = onSpeed, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(if (speedTesting) "测速中" else "测速") }
+                    OutlinedButton(onClick = onFavorite, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(if (favorite) "已收藏" else "收藏") }
+                }
+            }
         }
     }
 }
+
 @Composable
-private fun MetricCell(label: String, value: String, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun MetricCell(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, color = Color.DarkGray, style = MaterialTheme.typography.labelSmall)
         Text(value, color = color, fontWeight = FontWeight.Bold)
     }
