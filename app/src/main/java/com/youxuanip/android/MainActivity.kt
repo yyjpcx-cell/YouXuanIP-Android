@@ -236,7 +236,7 @@ private fun YouXuanScreen() {
             connection.connectTimeout = 12000
             connection.readTimeout = 30000
             val bytes = if (upload) ByteArray(1_000_000) else null
-            try {
+            return try {
                 val start = System.nanoTime()
                 if (upload) {
                     connection.requestMethod = "POST"
