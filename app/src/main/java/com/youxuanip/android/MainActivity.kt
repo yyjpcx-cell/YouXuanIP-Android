@@ -321,6 +321,7 @@ private fun YouXuanScreen() {
 
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         val wideWindow = maxWidth >= 700.dp
+        val compactWindow = maxWidth < 380.dp
         Row(Modifier.fillMaxSize()) {
             if (wideWindow) {
                 NavigationRail {
@@ -386,7 +387,7 @@ private fun YouXuanScreen() {
                 minLines = 2,
                 maxLines = 4
             )
-            if (maxWidth < 380.dp) {
+            if (compactWindow) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(enabled = !running, modifier = Modifier.weight(1f), onClick = {
