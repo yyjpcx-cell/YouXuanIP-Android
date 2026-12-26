@@ -473,7 +473,7 @@ private fun YouXuanScreen() {
     suspend fun measureIpDownload(ip: String): Double {
         val quickMbps = measureIpDownloadSample(ip, 4L * 1024L * 1024L, 6_000L)
         if (quickMbps < 30.0) return quickMbps
-        return measureIpDownloadSample(ip, 36L * 1024L * 1024L, 12_000L)
+        return measureIpDownloadSample(ip, 36L * 1024L * 1024L, 15_000L)
     }
     val visibleItems = when (tab) {
         "收藏" -> results.filter { result -> result.ip in favorites } + history.filter { historic -> historic.ip in favorites && results.none { result -> result.ip == historic.ip } }
