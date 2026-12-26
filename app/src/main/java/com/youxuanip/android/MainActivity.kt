@@ -278,112 +278,127 @@ private fun YouXuanScreen() {
     }
 
     suspend fun measureIpDownload(ip: String): Double = withContext(Dispatchers.IO) {
-        var lastError: Exception? = null
-        repeat(2) { attempt ->
-            val raw = Socket()
-            try {
-                raw.tcpNoDelay = true
-                raw.connect(InetSocketAddress(ip, 443), 12000)
-                raw.soTimeout = 60000
-                val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                    .createSocket(raw, "speed.cloudflare.com", 443, true) as javax.net.ssl.SSLSocket
-                tls.soTimeout = 60000
-                tls.sslParameters = tls.sslParameters.apply {
-                    serverNames = listOf(SNIHostName("speed.cloudflare.com"))
-                    endpointIdentificationAlgorithm = "HTTPS"
-                    applicationProtocols = arrayOf("http/1.1")
-                }
-                tls.startHandshake()
-                val request = buildString {
-                    append("GET /__down?bytes=99999999 HTTP/1.1\r\n")
-                    append("Host: speed.cloudflare.com\r\n")
-                    append("User-Agent: YouXuanIP-Android/0.2\r\n")
-                    append("Accept: */*\r\n")
-                    append("Accept-Encoding: identity\r\n")
-                    append("Connection: close\r\n\r\n")
-                }
-                tls.outputStream.apply {
-                    write(request.toByteArray(Charsets.US_ASCII))
-                    flush()
-                }
-                val input = java.io.BufferedInputStream(tls.inputStream, 32 * 1024)
-                fun readLineAscii(): String {
-                    val line = StringBuilder()
-                    var previous = -1
-                    while (true) {
-                        val current = input.read()
-                        if (current < 0) error("服务器提前关闭 HTTP 响应头")
-                        if (previous == 13 && current == 10) {
-                            if (line.isNotEmpty()) line.setLength(line.length - 1)
-                            return line.toString()
-                        }
-                        line.append(current.toChar())
-                        previous = current
-                        if (line.length > 8192) error("HTTP 响应行过长")
-                    }
-                }
-                val statusLine = readLineAscii()
-                if (!statusLine.startsWith("HTTP/1.1 200") && !statusLine.startsWith("HTTP/1.0 200")) {
-                    error("HTTP 请求失败：$statusLine")
-                }
-                val headers = mutableMapOf<String, String>()
-                var headerBytes = statusLine.length
-                while (true) {
-                    val line = readLineAscii()
-                    headerBytes += line.length
-                    if (headerBytes > 32768) error("HTTP 响应头过大")
-                    if (line.isEmpty()) break
-                    val separator = line.indexOf(':')
-                    if (separator > 0) {
-                        headers[line.substring(0, separator).trim().lowercase()] =
-                            line.substring(separator + 1).trim()
-                    }
-                }
-                val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
-                val chunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
-                val startedAt = System.nanoTime()
-                val buffer = ByteArray(32 * 1024)
-                var total = 0L
-                if (chunked) {
-                    while (true) {
-                        val sizeLine = readLineAscii().substringBefore(';').trim()
-                        val chunkSize = sizeLine.toLongOrNull(16) ?: error("无效的 HTTP 分块长度")
-                        if (chunkSize == 0L) {
-                            while (readLineAscii().isNotEmpty()) Unit
-                            break
-                        }
-                        var remaining = chunkSize
-                        while (remaining > 0) {
-                            val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                            if (n < 0) error("下载数据不完整：收到 \${total} 字节")
-                            total += n
-                            remaining -= n
-                        }
-                        if (input.read() != 13 || input.read() != 10) error("HTTP 分块结束符异常")
-                    }
-                } else {
-                    while (contentLength < 0 || total < contentLength) {
-                        val limit = if (contentLength >= 0) minOf(buffer.size.toLong(), contentLength - total).toInt() else buffer.size
-                        val n = input.read(buffer, 0, limit)
-                        if (n < 0) break
-                        total += n
-                    }
-                    if (contentLength >= 0 && total < contentLength) {
-                        error("下载数据不完整：预期 \${contentLength} 字节，实际收到 \${total} 字节")
-                    }
-                }
-                val elapsedSeconds = ((System.nanoTime() - startedAt) / 1_000_000_000.0).coerceAtLeast(0.001)
-                require(total > 0) { "服务器未返回下载数据" }
-                return@withContext total * 8.0 / elapsedSeconds / 1_000_000.0
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-            } finally {
-                runCatching { raw.close() }
+        // 每个 IP 只做一次快速探测；限制连接、TLS、首包和总耗时，避免坏 IP 长时间占用队列。
+        val startedAt = System.nanoTime()
+        val deadlineNanos = startedAt + 10_000_000_000L
+        val sampleBytes = 4L * 1024L * 1024L
+        val raw = Socket()
+        try {
+            raw.tcpNoDelay = true
+            raw.soTimeout = 2500
+            raw.connect(InetSocketAddress(ip, 443), 2500)
+            check(System.nanoTime() < deadlineNanos) { "连接超时" }
+
+            val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                .createSocket(raw, "speed.cloudflare.com", 443, true) as javax.net.ssl.SSLSocket
+            tls.soTimeout = 2500
+            tls.sslParameters = tls.sslParameters.apply {
+                serverNames = listOf(SNIHostName("speed.cloudflare.com"))
+                endpointIdentificationAlgorithm = "HTTPS"
+                applicationProtocols = arrayOf("http/1.1")
             }
+            tls.startHandshake()
+            check(System.nanoTime() < deadlineNanos) { "TLS 握手超时" }
+
+            val request = buildString {
+                append("GET /__down?bytes=99999999 HTTP/1.1\\r\\n")
+                append("Host: speed.cloudflare.com\\r\\n")
+                append("User-Agent: YouXuanIP-Android/0.3\\r\\n")
+                append("Accept: */*\\r\\n")
+                append("Accept-Encoding: identity\\r\\n")
+                append("Connection: close\\r\\n\\r\\n")
+            }
+            tls.outputStream.apply {
+                write(request.toByteArray(Charsets.US_ASCII))
+                flush()
+            }
+            val input = java.io.BufferedInputStream(tls.inputStream, 32 * 1024)
+            fun checkDeadline() {
+                if (System.nanoTime() >= deadlineNanos) error("测速总超时（10 秒）")
+            }
+            fun readLineAscii(): String {
+                val line = StringBuilder()
+                var previous = -1
+                while (true) {
+                    checkDeadline()
+                    val current = input.read()
+                    if (current < 0) error("服务器提前关闭 HTTP 响应头")
+                    if (previous == 13 && current == 10) {
+                        if (line.isNotEmpty()) line.setLength(line.length - 1)
+                        return line.toString()
+                    }
+                    line.append(current.toChar())
+                    previous = current
+                    if (line.length > 8192) error("HTTP 响应行过长")
+                }
+            }
+
+            val statusLine = readLineAscii()
+            if (!statusLine.startsWith("HTTP/1.1 200") && !statusLine.startsWith("HTTP/1.0 200")) {
+                error("HTTP 请求失败：$statusLine")
+            }
+            val headers = mutableMapOf<String, String>()
+            var headerBytes = statusLine.length
+            while (true) {
+                val line = readLineAscii()
+                headerBytes += line.length
+                if (headerBytes > 32768) error("HTTP 响应头过大")
+                if (line.isEmpty()) break
+                val separator = line.indexOf(':')
+                if (separator > 0) {
+                    headers[line.substring(0, separator).trim().lowercase()] =
+                        line.substring(separator + 1).trim()
+                }
+            }
+
+            val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+            val chunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+            val transferStartedAt = System.nanoTime()
+            val buffer = ByteArray(32 * 1024)
+            var total = 0L
+            if (chunked) {
+                var finished = false
+                while (!finished && total < sampleBytes) {
+                    checkDeadline()
+                    val sizeLine = readLineAscii().substringBefore(';').trim()
+                    val chunkSize = sizeLine.toLongOrNull(16) ?: error("无效的 HTTP 分块长度")
+                    if (chunkSize == 0L) {
+                        while (readLineAscii().isNotEmpty()) Unit
+                        break
+                    }
+                    var remaining = minOf(chunkSize, sampleBytes - total)
+                    while (remaining > 0) {
+                        checkDeadline()
+                        val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                        if (n < 0) error("下载数据不完整：收到 $total 字节")
+                        total += n
+                        remaining -= n
+                    }
+                    if (total < sampleBytes) {
+                        if (input.read() != 13 || input.read() != 10) error("HTTP 分块结束符异常")
+                    } else {
+                        finished = true
+                    }
+                }
+            } else {
+                val targetBytes = if (contentLength >= 0) minOf(contentLength, sampleBytes) else sampleBytes
+                while (total < targetBytes) {
+                    checkDeadline()
+                    val n = input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - total).toInt())
+                    if (n < 0) error("下载数据不完整：收到 $total 字节")
+                    total += n
+                }
+            }
+            val elapsedSeconds = ((System.nanoTime() - transferStartedAt) / 1_000_000_000.0).coerceAtLeast(0.001)
+            require(total > 0) { "服务器未返回下载数据" }
+            total * 8.0 / elapsedSeconds / 1_000_000.0
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(e.message ?: "下载测速失败", e)
+        } finally {
+            runCatching { raw.close() }
         }
-        throw IllegalStateException(lastError?.message ?: "下载测速失败", lastError)
     }
     val visibleItems = when (tab) {
         "收藏" -> results.filter { result -> result.ip in favorites } + history.filter { historic -> historic.ip in favorites && results.none { result -> result.ip == historic.ip } }
