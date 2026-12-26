@@ -263,24 +263,6 @@ private fun YouXuanScreen() {
         found.toList()
     }
 
-    suspend fun scanCustomInput() {
-        if (running) return
-        running = true
-        try {
-            val hasUrl = Regex("""https?://[^\s,，]+""", RegexOption.IGNORE_CASE).containsMatchIn(customText)
-            message = if (hasUrl) "正在下载 TXT 地址并提取 IPv4…" else "正在识别输入的 IPv4 地址…"
-            val ips = resolveCustomInput(customText)
-            if (ips.isEmpty()) {
-                message = "TXT 下载完成，但没有识别到有效 IPv4 地址"
-                return
-            }
-            message = "已识别 " + ips.size + " 个 IP，开始连通性测试…"
-            runScan(ips)
-        } catch (e: Exception) {
-            message = "读取 TXT / IP 失败：" + (e.message ?: "网络错误")
-        } finally { running = false }
-    }
-
     suspend fun runScan(ips: List<String>) {
         if (ips.isEmpty()) { message = "没有识别到有效 IPv4 地址"; return }
         running = true
@@ -305,6 +287,25 @@ private fun YouXuanScreen() {
             message = "测试失败：${e.message ?: "网络错误"}"
         } finally { running = false }
     }
+
+    suspend fun scanCustomInput() {
+        if (running) return
+        running = true
+        try {
+            val hasUrl = Regex("""https?://[^\s,，]+""", RegexOption.IGNORE_CASE).containsMatchIn(customText)
+            message = if (hasUrl) "正在下载 TXT 地址并提取 IPv4…" else "正在识别输入的 IPv4 地址…"
+            val ips = resolveCustomInput(customText)
+            if (ips.isEmpty()) {
+                message = "TXT 下载完成，但没有识别到有效 IPv4 地址"
+                return
+            }
+            message = "已识别 " + ips.size + " 个 IP，开始连通性测试…"
+            runScan(ips)
+        } catch (e: Exception) {
+            message = "读取 TXT / IP 失败：" + (e.message ?: "网络错误")
+        } finally { running = false }
+    }
+
 
     suspend fun measureSpeed(): SpeedResult = withContext(Dispatchers.IO) {
         fun transfer(path: String, upload: Boolean): Double {
@@ -723,7 +724,7 @@ private fun YouXuanIpCard(
             Text("入口/出口地区：${item.location.ifBlank { "未知地区" }}", modifier = Modifier.padding(top = 8.dp), fontWeight = FontWeight.Medium)
             Row(Modifier.fillMaxWidth().padding(top = 10.dp).background(Color(0xFFE6E6E6), RoundedCornerShape(14.dp)).padding(if (compact) 7.dp else 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 MetricCell("延迟", latency?.let { "$it ms" } ?: "--", Color(0xFF2588D8), Modifier.weight(1f))
-                MetricCell("下载", downloadMbps?.let { String.format("%.2f Mbps", it) } ?: when { speedTesting -> "测速中"; downloadError != null -> "失败"; else -> "未测速" }, Color(0xFF9B5DE5), Modifier.weight(1f)),
+                MetricCell("下载", downloadMbps?.let { String.format("%.2f Mbps", it) } ?: when { speedTesting -> "测速中"; downloadError != null -> "失败"; else -> "未测速" }, Color(0xFF9B5DE5), Modifier.weight(1f))
                 MetricCell("丢包", "--", Color(0xFF25A879), Modifier.weight(1f))
                 MetricCell("评分", latency?.let { "${(100 - it / 5).coerceIn(0, 100)}" } ?: "--", Color(0xFFE0A52C), Modifier.weight(1f))
             }
