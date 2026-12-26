@@ -173,7 +173,7 @@ private fun YouXuanScreen() {
         val start = System.nanoTime()
         try {
             Socket().use { it.connect(InetSocketAddress(ip, scanPort.toIntOrNull()?.coerceIn(1, 65535) ?: 443), timeoutMs.toIntOrNull()?.coerceIn(500, 15000) ?: 2500) }
-            ScanResult(ip, (System.nanoTime() - start) / 1_000_000, "TCP 443 可连接")
+            ScanResult(ip, (System.nanoTime() - start) / 1_000_000, "TCP ${scanPort} 可连接")
         } catch (_: Exception) {
             ScanResult(ip, null, "超时或不可达")
         }
@@ -188,10 +188,10 @@ private fun YouXuanScreen() {
             connection.readTimeout = 4000
             try {
                 val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                if (json.optString("status") == "success") item.copy(
+                if (json.optBoolean("success", false)) item.copy(
                     country = json.optString("country"),
-                    region = json.optString("regionName"),
-                    isp = json.optString("isp")
+                    region = json.optString("region"),
+                    isp = json.optJSONObject("connection")?.optString("isp").orEmpty()
                 ) else item
             } finally { connection.disconnect() }
         } catch (_: Exception) { item }
