@@ -300,12 +300,12 @@ private fun YouXuanScreen() {
             check(System.nanoTime() < deadlineNanos) { "TLS 握手超时" }
 
             val request = buildString {
-                append("GET /__down?bytes=99999999 HTTP/1.1\\r\\n")
-                append("Host: speed.cloudflare.com\\r\\n")
-                append("User-Agent: YouXuanIP-Android/0.4\\r\\n")
-                append("Accept: */*\\r\\n")
-                append("Accept-Encoding: identity\\r\\n")
-                append("Connection: close\\r\\n\\r\\n")
+                append("GET /__down?bytes=99999999 HTTP/1.1\r\n")
+                append("Host: speed.cloudflare.com\r\n")
+                append("User-Agent: YouXuanIP-Android/0.4\r\n")
+                append("Accept: */*\r\n")
+                append("Accept-Encoding: identity\r\n")
+                append("Connection: close\r\n\r\n")
             }
             tls.outputStream.apply {
                 write(request.toByteArray(Charsets.US_ASCII))
