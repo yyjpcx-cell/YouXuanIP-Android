@@ -434,6 +434,8 @@ private fun YouXuanScreen() {
 
 }
 
+}
+
 @Composable
 private fun YouXuanIpCard(
     item: ScanResult,
