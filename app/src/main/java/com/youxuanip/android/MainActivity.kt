@@ -258,6 +258,8 @@ private fun YouXuanScreen() {
         "收藏" -> results.filter { it.ip in favorites } + history.filter { it.ip in favorites && results.none { r -> r.ip == it.ip } }
         "历史" -> history
         else -> results
+    }.filter { item ->
+        regionFilter.isBlank() || listOf(item.country, item.region, item.isp).any { it.contains(regionFilter, ignoreCase = true) }
     }.distinctBy { it.ip }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
