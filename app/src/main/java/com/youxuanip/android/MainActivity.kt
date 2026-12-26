@@ -433,6 +433,8 @@ private fun YouXuanScreen() {
     }
 }
 
+}
+
 private fun readHistory(prefs: android.content.SharedPreferences): List<ScanResult> {
     return prefs.getString(KEY_HISTORY, "").orEmpty().lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
         val p = line.split("\t")
