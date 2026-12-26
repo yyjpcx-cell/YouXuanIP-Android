@@ -26,6 +26,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -67,10 +69,10 @@ private fun YouXuanScreen() {
     var history by remember { mutableStateOf(readHistory(prefs)) }
     var running by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("准备就绪。可扫描 Cloudflare 官方网段，也可输入自定义 IP。") }
-    var customText by remember { mutableStateOf("") }
-    var regionFilter by remember { mutableStateOf("") }
-    var scanPort by remember { mutableStateOf("443") }
-    var timeoutMs by remember { mutableStateOf("2500") }
+    var customText by remember { mutableStateOf(prefs.getString("custom_ips", "").orEmpty()) }
+    var regionFilter by remember { mutableStateOf(prefs.getString("region_filter", "").orEmpty()) }
+    var scanPort by remember { mutableStateOf(prefs.getInt("scan_port", 443).toString()) }
+    var timeoutMs by remember { mutableStateOf(prefs.getInt("timeout_ms", 2500).toString()) }
     var speedText by remember { mutableStateOf("尚未测速") }
     var speedResult by remember { mutableStateOf<SpeedResult?>(null) }
 
@@ -105,9 +107,13 @@ private fun YouXuanScreen() {
                 val config = JSONObject(raw)
                 require(config.optString("format") == "youxuanip-config") { "配置文件格式不正确" }
                 customText = config.optString("customIps", "")
+                prefs.edit().putString("custom_ips", customText).apply()
                 regionFilter = config.optString("regionFilter", "")
+                prefs.edit().putString("region_filter", regionFilter).apply()
                 scanPort = config.optInt("port", 443).toString()
+                prefs.edit().putInt("scan_port", scanPort.toInt()).apply()
                 timeoutMs = config.optInt("timeoutMs", 2500).toString()
+                prefs.edit().putInt("timeout_ms", timeoutMs.toInt()).apply()
                 val imported = buildSet {
                     val array = config.optJSONArray("favorites") ?: org.json.JSONArray()
                     for (i in 0 until array.length()) add(array.optString(i))
@@ -203,7 +209,10 @@ private fun YouXuanScreen() {
         results = emptyList()
         message = "正在测试 ${ips.size} 个 IP…"
         try {
-            val tested = coroutineScope { ips.distinct().take(120).map { async { probe(it) } }.awaitAll() }
+            val tested = coroutineScope {
+                val gate = Semaphore(16)
+                ips.distinct().take(120).map { ip -> async { gate.withPermit { probe(ip) } } }.awaitAll()
+            }
             val online = tested.filter { it.latencyMs != null }.sortedBy { it.latencyMs }
             message = "连通性测试完成，正在查询前 ${minOf(20, online.size)} 个可用 IP 的归属地…"
             val enriched = coroutineScope {
@@ -275,11 +284,11 @@ private fun YouXuanScreen() {
 
         if (tab == "设置") {
             Text("扫描设置", fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(value = scanPort, onValueChange = { scanPort = it.filter(Char::isDigit).take(5) },
+            OutlinedTextField(value = scanPort, onValueChange = { scanPort = it.filter(Char::isDigit).take(5); prefs.edit().putInt("scan_port", scanPort.toIntOrNull() ?: 443).apply() },
                 label = { Text("TCP 测试端口") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = timeoutMs, onValueChange = { timeoutMs = it.filter(Char::isDigit).take(5) },
+            OutlinedTextField(value = timeoutMs, onValueChange = { timeoutMs = it.filter(Char::isDigit).take(5); prefs.edit().putInt("timeout_ms", timeoutMs.toIntOrNull() ?: 2500).apply() },
                 label = { Text("单 IP 超时（毫秒）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = regionFilter, onValueChange = { regionFilter = it },
+            OutlinedTextField(value = regionFilter, onValueChange = { regionFilter = it; prefs.edit().putString("region_filter", it).apply() },
                 label = { Text("地区筛选关键词（国家/地区/运营商）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { exportConfigLauncher.launch("youxuanip-config.json") }) { Text("导出配置") }
@@ -290,7 +299,7 @@ private fun YouXuanScreen() {
 
             OutlinedTextField(
                 value = customText,
-                onValueChange = { customText = it },
+                onValueChange = { customText = it; prefs.edit().putString("custom_ips", it).apply() },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("自定义 IP（支持多行或逗号分隔）") },
                 minLines = 2,
