@@ -87,6 +87,7 @@ private fun YouXuanScreen() {
     var speedResult by remember { mutableStateOf<SpeedResult?>(null) }
     var selectedIps by remember { mutableStateOf<Set<String>>(emptySet()) }
     var ipSpeeds by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    var ipSpeedErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var speedTestingIps by remember { mutableStateOf<Set<String>>(emptySet()) }
 
 
@@ -345,15 +346,17 @@ private fun YouXuanScreen() {
         val startedAt = System.nanoTime()
         val deadlineNanos = startedAt + totalTimeoutMs * 1_000_000L
         val raw = Socket()
+        var stage = "TCP 连接"
         try {
             raw.tcpNoDelay = true
-            raw.soTimeout = 3000
-            raw.connect(InetSocketAddress(ip, 443), 2500)
-            check(System.nanoTime() < deadlineNanos) { "连接超时" }
+            raw.soTimeout = 4000
+            raw.connect(InetSocketAddress(ip, 443), 3000)
+            check(System.nanoTime() < deadlineNanos) { "TCP 连接超时" }
 
+            stage = "TLS 握手"
             val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(raw, "speed.cloudflare.com", 443, true) as javax.net.ssl.SSLSocket
-            tls.soTimeout = 3000
+            tls.soTimeout = 4000
             tls.sslParameters = tls.sslParameters.apply {
                 serverNames = listOf(SNIHostName("speed.cloudflare.com"))
                 endpointIdentificationAlgorithm = "HTTPS"
@@ -362,8 +365,9 @@ private fun YouXuanScreen() {
             tls.startHandshake()
             check(System.nanoTime() < deadlineNanos) { "TLS 握手超时" }
 
+            stage = "HTTP 响应头"
             val request = buildString {
-                append("GET /__down?bytes=99999999 HTTP/1.1\r\n")
+                append("GET /__down?bytes=$sampleBytes HTTP/1.1\r\n")
                 append("Host: speed.cloudflare.com\r\n")
                 append("User-Agent: YouXuanIP-Android/0.4\r\n")
                 append("Accept: */*\r\n")
@@ -415,6 +419,7 @@ private fun YouXuanScreen() {
 
             val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
             val chunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+            stage = "下载数据接收"
             val transferStartedAt = System.nanoTime()
             val buffer = ByteArray(32 * 1024)
             var total = 0L
@@ -453,18 +458,21 @@ private fun YouXuanScreen() {
             total * 8.0 / elapsedSeconds / 1_000_000.0
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
+        } catch (e: java.net.SocketTimeoutException) {
+            throw IllegalStateException("$stage 超时", e)
         } catch (e: Exception) {
-            throw IllegalStateException(e.message ?: "下载测速失败", e)
+            throw IllegalStateException(e.message ?: "$stage 失败", e)
         } finally {
             runCatching { raw.close() }
         }
     }
 
     // 两阶段测速：4 MiB 快速初筛；达到 30 Mbps 的候选 IP 再用 16 MiB 精确复测。
+    // 请求大小与实际采样量一致，避免请求近 100 MiB 后提前关闭连接。
     suspend fun measureIpDownload(ip: String): Double {
-        val quickMbps = measureIpDownloadSample(ip, 4L * 1024L * 1024L, 10L)
+        val quickMbps = measureIpDownloadSample(ip, 4L * 1024L * 1024L, 12_000L)
         if (quickMbps < 30.0) return quickMbps
-        return measureIpDownloadSample(ip, 16L * 1024L * 1024L, 12L)
+        return measureIpDownloadSample(ip, 16L * 1024L * 1024L, 12_000L)
     }
     val visibleItems = when (tab) {
         "收藏" -> results.filter { result -> result.ip in favorites } + history.filter { historic -> historic.ip in favorites && results.none { result -> result.ip == historic.ip } }
@@ -622,12 +630,37 @@ private fun YouXuanScreen() {
                         favorite = item.ip in favorites,
                         onCopy = { context.getSystemService(android.content.ClipboardManager::class.java)
                             ?.setPrimaryClip(android.content.ClipData.newPlainText("IP", item.ip)) },
-                        onRetest = { scope.launch { val fresh = probe(item.ip); val geo = lookupGeo(fresh); results = (listOf(geo) + results.filterNot { it.ip == item.ip }).sortedBy { it.latencyMs ?: Long.MAX_VALUE }; saveHistory(geo) } },
+                        onRetest = { scope.launch {
+                            message = "${item.ip} 正在重新检测 TCP 连通性…"
+                            ipSpeeds = ipSpeeds - item.ip
+                            ipSpeedErrors = ipSpeedErrors - item.ip
+                            val fresh = probe(item.ip)
+                            val geo = lookupGeo(fresh)
+                            results = (listOf(geo) + results.filterNot { it.ip == item.ip }).sortedBy { it.latencyMs ?: Long.MAX_VALUE }
+                            saveHistory(geo)
+                            message = if (geo.latencyMs != null) "${item.ip} TCP 复测通过；下载尚未测速" else "${item.ip} TCP 复测失败：${geo.status}"
+                        } },
                         selected = item.ip in selectedIps,
                         downloadMbps = ipSpeeds[item.ip],
+                        downloadError = ipSpeedErrors[item.ip],
                         speedTesting = item.ip in speedTestingIps,
                         onSelect = { checked -> selectedIps = if (checked) selectedIps + item.ip else selectedIps - item.ip },
-                        onSpeed = { if (item.ip !in speedTestingIps) scope.launch { speedTestingIps = speedTestingIps + item.ip; try { val value = measureIpDownload(item.ip); ipSpeeds = ipSpeeds + (item.ip to value); message = "${item.ip} 独立下载测速完成：${String.format("%.2f", value)} Mbps" } catch (e: Exception) { message = "${item.ip} 测速失败：${e.message ?: "连接错误"}" } finally { speedTestingIps = speedTestingIps - item.ip } } },
+                        onSpeed = { if (item.ip !in speedTestingIps) scope.launch {
+                            speedTestingIps = speedTestingIps + item.ip
+                            ipSpeeds = ipSpeeds - item.ip
+                            ipSpeedErrors = ipSpeedErrors - item.ip
+                            message = "${item.ip} 正在进行 TLS / 下载测速…"
+                            try {
+                                val value = measureIpDownload(item.ip)
+                                ipSpeeds = ipSpeeds + (item.ip to value)
+                                ipSpeedErrors = ipSpeedErrors - item.ip
+                                message = "${item.ip} 下载测速完成：${String.format("%.2f", value)} Mbps"
+                            } catch (e: Exception) {
+                                val reason = e.message ?: "连接错误"
+                                ipSpeedErrors = ipSpeedErrors + (item.ip to reason)
+                                message = "${item.ip} 下载测速失败：$reason（TCP 可用状态不会被覆盖）"
+                            } finally { speedTestingIps = speedTestingIps - item.ip }
+                        } },
                         onFavorite = { toggleFavorite(item.ip) }
                     )
                 }
@@ -648,6 +681,7 @@ private fun YouXuanIpCard(
     favorite: Boolean,
     selected: Boolean,
     downloadMbps: Double?,
+    downloadError: String?,
     speedTesting: Boolean,
     onSelect: (Boolean) -> Unit,
     onCopy: () -> Unit,
@@ -689,12 +723,22 @@ private fun YouXuanIpCard(
             Text("入口/出口地区：${item.location.ifBlank { "未知地区" }}", modifier = Modifier.padding(top = 8.dp), fontWeight = FontWeight.Medium)
             Row(Modifier.fillMaxWidth().padding(top = 10.dp).background(Color(0xFFE6E6E6), RoundedCornerShape(14.dp)).padding(if (compact) 7.dp else 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 MetricCell("延迟", latency?.let { "$it ms" } ?: "--", Color(0xFF2588D8), Modifier.weight(1f))
-                MetricCell("下载", downloadMbps?.let { String.format("%.2f Mbps", it) } ?: if (speedTesting) "测速中" else "未测速", Color(0xFF9B5DE5), Modifier.weight(1f))
+                MetricCell("下载", downloadMbps?.let { String.format("%.2f Mbps", it) } ?: when { speedTesting -> "测速中"; downloadError != null -> "失败"; else -> "未测速" }, Color(0xFF9B5DE5), Modifier.weight(1f)),
                 MetricCell("丢包", "--", Color(0xFF25A879), Modifier.weight(1f))
                 MetricCell("评分", latency?.let { "${(100 - it / 5).coerceIn(0, 100)}" } ?: "--", Color(0xFFE0A52C), Modifier.weight(1f))
             }
             Spacer(Modifier.height(9.dp))
-            Text(if (downloadMbps == null) "下载测速：点击下方测速按钮执行独立测速" else "下载测速：${String.format("%.2f Mbps", downloadMbps)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+            Text(
+                when {
+                    downloadMbps != null -> "下载测速完成：${String.format("%.2f Mbps", downloadMbps)}"
+                    speedTesting -> "下载测速进行中…"
+                    downloadError != null -> "下载测速失败：$downloadError"
+                    available -> "TCP 端口可用，下载尚未测速；点击下方按钮执行独立测速"
+                    else -> "TCP 不可用，暂不执行下载测速"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (downloadError != null) Color(0xFFDB6262) else MaterialTheme.colorScheme.secondary
+            )
             LinearProgressIndicator(progress = { if (available) (1f - (latency!!.toFloat() / 300f)).coerceIn(0.05f, 1f) else 0f }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), color = accent)
             Text("验证：TCP 端口连通性（TLS/持续下载状态以测速结果为准）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 8.dp))
             Text("网络类型：公网 IP    来源：扫描结果", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 5.dp))
