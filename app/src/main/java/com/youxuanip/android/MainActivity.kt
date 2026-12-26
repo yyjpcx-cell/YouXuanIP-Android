@@ -287,7 +287,7 @@ private fun YouXuanScreen() {
             tls.soTimeout = 30000
             tls.sslParameters = tls.sslParameters.apply { serverNames = listOf(SNIHostName("speed.cloudflare.com")) }
             tls.startHandshake()
-            val request = "GET /__down?bytes=5000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: YouXuanIP-Android\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+            val request = "GET /__down?bytes=99999999 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: YouXuanIP-Android\r\nAccept: */*\r\nConnection: close\r\n\r\n"
             tls.outputStream.apply { write(request.toByteArray(Charsets.US_ASCII)); flush() }
             val input = tls.inputStream
             val header = StringBuilder()
