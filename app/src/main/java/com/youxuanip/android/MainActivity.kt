@@ -1,15 +1,20 @@
 package com.youxuanip.android
 
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -17,12 +22,29 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 
-data class ScanResult(val ip: String, val latencyMs: Long?, val status: String)
+private const val PREFS = "youxuanip_store"
+private const val KEY_FAVORITES = "favorites"
+private const val KEY_HISTORY = "history"
+
+data class ScanResult(
+    val ip: String,
+    val latencyMs: Long?,
+    val status: String,
+    val country: String = "",
+    val region: String = "",
+    val isp: String = ""
+) {
+    val location: String get() = listOf(country, region).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+data class SpeedResult(val downloadMbps: Double, val uploadMbps: Double)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,12 +55,36 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun YouXuanScreen() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
+    var tab by remember { mutableStateOf("扫描") }
     var results by remember { mutableStateOf(emptyList<ScanResult>()) }
+    var favorites by remember { mutableStateOf(prefs.getStringSet(KEY_FAVORITES, emptySet())?.toSet() ?: emptySet()) }
+    var history by remember { mutableStateOf(readHistory(prefs)) }
     var running by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("准备就绪：从 Cloudflare 官方 IPv4 网段获取候选地址") }
+    var message by remember { mutableStateOf("准备就绪。可扫描 Cloudflare 官方网段，也可输入自定义 IP。") }
+    var customText by remember { mutableStateOf("") }
+    var speedText by remember { mutableStateOf("尚未测速") }
+    var speedResult by remember { mutableStateOf<SpeedResult?>(null) }
 
-    suspend fun loadRanges(): List<String> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    fun saveFavorites(next: Set<String>) {
+        favorites = next
+        prefs.edit().putStringSet(KEY_FAVORITES, next).apply()
+    }
+    fun toggleFavorite(ip: String) {
+        saveFavorites(if (ip in favorites) favorites - ip else favorites + ip)
+    }
+    fun saveHistory(item: ScanResult) {
+        val next = (listOf(item) + history.filterNot { it.ip == item.ip }).take(100)
+        history = next
+        prefs.edit().putString(KEY_HISTORY, next.joinToString("\n") {
+            listOf(it.ip, it.latencyMs?.toString().orEmpty(), it.status, it.country, it.region, it.isp)
+                .joinToString("\t") { value -> value.replace("\t", " ").replace("\n", " ") }
+        }).apply()
+    }
+
+    suspend fun loadRanges(): List<String> = withContext(Dispatchers.IO) {
         val connection = URL("https://www.cloudflare.com/ips-v4").openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
         connection.readTimeout = 8000
@@ -47,63 +93,258 @@ private fun YouXuanScreen() {
         } finally { connection.disconnect() }
     }
 
-    fun candidates(ranges: List<String>): List<String> = ranges.take(8).mapNotNull { cidr ->
-        val parts = cidr.substringBefore("/").split(".").mapNotNull { it.toIntOrNull() }
-        if (parts.size != 4) null else "${parts[0]}.${parts[1]}.${parts[2]}.${(parts[3] + 1).coerceAtMost(254)}"
-    }.distinct()
+    fun expandRanges(ranges: List<String>): List<String> {
+        val output = linkedSetOf<String>()
+        ranges.forEach { cidr ->
+            val parts = cidr.split("/")
+            val octets = parts[0].split(".").mapNotNull(String::toLongOrNull)
+            val prefix = parts.getOrNull(1)?.toIntOrNull() ?: return@forEach
+            if (octets.size != 4 || prefix !in 0..32) return@forEach
+            val ipValue = octets.fold(0L) { acc, octet -> (acc shl 8) or octet }
+            val hostBits = 32 - prefix
+            val blockSize = 1L shl hostBits
+            val network = (ipValue / blockSize) * blockSize
+            val usable = (blockSize - 2).coerceAtLeast(1)
+            val count = minOf(12L, usable)
+            val step = (usable / count).coerceAtLeast(1)
+            var offset = 1L
+            repeat(count.toInt()) {
+                val value = network + offset
+                if (value < network + blockSize - 1) {
+                    output += listOf(24, 16, 8, 0).joinToString(".") { shift -> ((value shr shift) and 255).toString() }
+                }
+                offset += step
+            }
+        }
+        return output.take(120)
+    }
 
-    suspend fun probe(ip: String): ScanResult = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun probe(ip: String): ScanResult = withContext(Dispatchers.IO) {
         val start = System.nanoTime()
         try {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(ip, 443), 2500)
-            }
-            ScanResult(ip, (System.nanoTime() - start) / 1_000_000, "可连接")
+            Socket().use { it.connect(InetSocketAddress(ip, 443), 2500) }
+            ScanResult(ip, (System.nanoTime() - start) / 1_000_000, "TCP 443 可连接")
         } catch (_: Exception) {
-            ScanResult(ip, null, "超时/不可达")
+            ScanResult(ip, null, "超时或不可达")
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
+    suspend fun lookupGeo(item: ScanResult): ScanResult = withContext(Dispatchers.IO) {
+        if (item.latencyMs == null) return@withContext item
+        try {
+            val url = URL("http://ip-api.com/json/${item.ip}?fields=status,country,regionName,isp")
+            val connection = url.openConnection() as HttpURLConnection
+            connection.connectTimeout = 4000
+            connection.readTimeout = 4000
+            try {
+                val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                if (json.optString("status") == "success") item.copy(
+                    country = json.optString("country"),
+                    region = json.optString("regionName"),
+                    isp = json.optString("isp")
+                ) else item
+            } finally { connection.disconnect() }
+        } catch (_: Exception) { item }
+    }
+
+    suspend fun runScan(ips: List<String>) {
+        if (ips.isEmpty()) { message = "没有识别到有效 IPv4 地址"; return }
+        running = true
+        results = emptyList()
+        message = "正在测试 ${ips.size} 个 IP…"
+        try {
+            val tested = coroutineScope { ips.distinct().take(120).map { async { probe(it) } }.awaitAll() }
+            val online = tested.filter { it.latencyMs != null }.sortedBy { it.latencyMs }
+            message = "连通性测试完成，正在查询前 ${minOf(20, online.size)} 个可用 IP 的归属地…"
+            val enriched = coroutineScope {
+                online.take(20).map { async { lookupGeo(it) } }.awaitAll()
+            }
+            val merged = (enriched + online.drop(20) + tested.filter { it.latencyMs == null })
+                .sortedBy { it.latencyMs ?: Long.MAX_VALUE }
+            results = merged
+            merged.forEach { saveHistory(it) }
+            message = "完成：${online.size} 个可连接 / ${tested.size} 个已测试"
+        } catch (e: Exception) {
+            message = "测试失败：${e.message ?: "网络错误"}"
+        } finally { running = false }
+    }
+
+    suspend fun measureSpeed(): SpeedResult = withContext(Dispatchers.IO) {
+        fun transfer(path: String, upload: Boolean): Double {
+            val url = URL("https://speed.cloudflare.com/$path")
+            val connection = url.openConnection() as HttpURLConnection
+            connection.connectTimeout = 12000
+            connection.readTimeout = 30000
+            val bytes = if (upload) ByteArray(1_000_000) else null
+            try {
+                if (upload) {
+                    connection.requestMethod = "POST"
+                    connection.doOutput = true
+                    connection.setRequestProperty("Content-Type", "application/octet-stream")
+                    connection.outputStream.use { it.write(bytes) }
+                }
+                val start = System.nanoTime()
+                val stream = connection.inputStream
+                var total = 0L
+                stream.use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                    }
+                }
+                val seconds = ((System.nanoTime() - start) / 1_000_000_000.0).coerceAtLeast(0.001)
+                val measured = if (upload) bytes!!.size.toLong() else total
+                (measured * 8.0 / seconds) / 1_000_000.0
+            } finally { connection.disconnect() }
+        }
+        val down = transfer("__down?bytes=5000000", false)
+        val up = transfer("__up", true)
+        SpeedResult(down, up)
+    }
+
+    val visibleItems = when (tab) {
+        "收藏" -> results.filter { it.ip in favorites } + history.filter { it.ip in favorites && results.none { r -> r.ip == it.ip } }
+        "历史" -> history
+        else -> results
+    }.distinctBy { it.ip }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text("优选IP", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Cloudflare IPv4 · TCP 443", color = MaterialTheme.colorScheme.secondary)
-        Spacer(Modifier.height(20.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Cloudflare IP 扫描 · 延迟优选 · 网络测速", color = MaterialTheme.colorScheme.secondary)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("扫描", "收藏", "历史", "测速").forEach { name ->
+                FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (tab == "扫描") {
+            OutlinedTextField(
+                value = customText,
+                onValueChange = { customText = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("自定义 IP（支持多行或逗号分隔）") },
+                minLines = 2,
+                maxLines = 4
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !running, onClick = {
+                    scope.launch {
+                        try {
+                            message = "正在获取 Cloudflare 官方 IPv4 网段…"
+                            val ips = expandRanges(loadRanges())
+                            runScan(ips)
+                        } catch (e: Exception) { message = "获取网段失败：${e.message}" }
+                    }
+                }) { Text(if (running) "测试中…" else "自动扫描") }
+                OutlinedButton(enabled = !running, onClick = {
+                    val ips = Regex("""(?:\\d{1,3}\\.){3}\\d{1,3}""").findAll(customText).map { it.value }
+                        .filter { ip -> ip.split(".").all { it.toIntOrNull() in 0..255 } }.toList()
+                    scope.launch { runScan(ips) }
+                }) { Text("测试输入 IP") }
+                OutlinedButton(enabled = !running, onClick = { results = emptyList(); message = "当前结果已清空" }) { Text("清空") }
+            }
+        } else if (tab == "测速") {
+            Text("Cloudflare 网络测速", fontWeight = FontWeight.SemiBold)
+            Text("通过 Cloudflare 测速节点测量当前网络下载与上传吞吐量。")
             Button(enabled = !running, onClick = {
                 scope.launch {
                     running = true
-                    results = emptyList()
-                    message = "正在获取官方网段…"
+                    speedText = "正在测速，请保持网络连接…"
                     try {
-                        val ips = candidates(loadRanges())
-                        message = "正在并发测试 ${ips.size} 个候选 IP…"
-                        val tested = coroutineScope {
-                            ips.map { ip -> async { probe(ip) } }.awaitAll()
-                        }
-                        results = tested.sortedBy { it.latencyMs ?: Long.MAX_VALUE }
-                        message = "测试完成：${results.count { it.latencyMs != null }} 个可连接"
-                    } catch (e: Exception) {
-                        message = "测试失败：${e.message ?: "网络错误"}"
-                    } finally { running = false }
+                        speedResult = measureSpeed()
+                        speedText = "测速完成"
+                    } catch (e: Exception) { speedText = "测速失败：${e.message ?: "网络错误"}" }
+                    finally { running = false }
                 }
-            }) { Text(if (running) "测试中…" else "开始优选") }
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = { results = emptyList(); message = "结果已清空" }, enabled = !running) { Text("清空") }
+            }) { Text(if (running) "测速中…" else "开始测速") }
+            speedResult?.let {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("下载速度", color = MaterialTheme.colorScheme.secondary)
+                        Text(String.format("%.2f Mbps", it.downloadMbps), style = MaterialTheme.typography.headlineMedium)
+                        Spacer(Modifier.height(12.dp))
+                        Text("上传速度", color = MaterialTheme.colorScheme.secondary)
+                        Text(String.format("%.2f Mbps", it.uploadMbps), style = MaterialTheme.typography.headlineMedium)
+                    }
+                }
+            }
+            Text(speedText)
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (tab == "收藏") "已收藏 IP" else "最近测试记录", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                if (tab == "历史") TextButton(onClick = {
+                    history = emptyList()
+                    prefs.edit().remove(KEY_HISTORY).apply()
+                }) { Text("清空历史") }
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        Text(message, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(12.dp))
-        Text("测试结果（按延迟排序）", fontWeight = FontWeight.SemiBold)
-        HorizontalDivider()
-        LazyColumn {
-            items(results) { item ->
-                ListItem(
-                    headlineContent = { Text(item.ip, fontWeight = FontWeight.Medium) },
-                    supportingContent = { Text(item.status) },
-                    trailingContent = { Text(item.latencyMs?.let { "${it} ms" } ?: "—") }
-                )
-                HorizontalDivider()
+        Spacer(Modifier.height(8.dp))
+        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        if (tab != "测速") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("结果：${visibleItems.size}", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                TextButton(enabled = visibleItems.isNotEmpty(), onClick = {
+                    shareCsv(context, visibleItems)
+                }) { Text("导出 CSV") }
+            }
+            HorizontalDivider()
+            LazyColumn(Modifier.weight(1f)) {
+                items(visibleItems, key = { it.ip }) { item ->
+                    ListItem(
+                        headlineContent = { Text(item.ip, fontWeight = FontWeight.SemiBold) },
+                        supportingContent = {
+                            Column {
+                                Text(item.location.ifBlank { item.status })
+                                if (item.isp.isNotBlank()) Text(item.isp, style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        trailingContent = {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(item.latencyMs?.let { "${it} ms" } ?: "超时")
+                                TextButton(onClick = { toggleFavorite(item.ip) }) {
+                                    Text(if (item.ip in favorites) "★ 已收藏" else "☆ 收藏")
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider()
+                }
             }
         }
     }
+}
+
+private fun readHistory(prefs: android.content.SharedPreferences): List<ScanResult> {
+    return prefs.getString(KEY_HISTORY, "").orEmpty().lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
+        val p = line.split("\t")
+        if (p.isEmpty()) null else ScanResult(
+            ip = p[0],
+            latencyMs = p.getOrNull(1)?.toLongOrNull(),
+            status = p.getOrNull(2).orEmpty(),
+            country = p.getOrNull(3).orEmpty(),
+            region = p.getOrNull(4).orEmpty(),
+            isp = p.getOrNull(5).orEmpty()
+        )
+    }.toList()
+}
+
+private fun shareCsv(context: Context, items: List<ScanResult>) {
+    val csv = buildString {
+        appendLine("IP,Latency(ms),Status,Country,Region,ISP")
+        items.forEach { item ->
+            val values = listOf(item.ip, item.latencyMs?.toString().orEmpty(), item.status, item.country, item.region, item.isp)
+            appendLine(values.joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" })
+        }
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/csv"
+        putExtra(Intent.EXTRA_SUBJECT, "优选IP扫描结果")
+        putExtra(Intent.EXTRA_TEXT, csv)
+    }
+    context.startActivity(Intent.createChooser(intent, "导出扫描结果"))
 }
