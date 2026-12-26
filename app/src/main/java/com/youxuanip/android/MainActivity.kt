@@ -273,7 +273,7 @@ private fun YouXuanScreen() {
     }
 
     val visibleItems = when (tab) {
-        "收藏" -> results.filter { it.ip in favorites } + history.filter { it.ip in favorites && results.none { r -> r.ip == it.ip } }
+        "收藏" -> results.filter { result -> result.ip in favorites } + history.filter { historic -> historic.ip in favorites && results.none { result -> result.ip == historic.ip } }
         "历史" -> history
         else -> results
     }.filter { item ->
@@ -430,6 +430,8 @@ private fun YouXuanScreen() {
             }
         }
     }
+}
+
 }
 
 @Composable
