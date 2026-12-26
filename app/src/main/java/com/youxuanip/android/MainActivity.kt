@@ -9,9 +9,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -272,16 +273,48 @@ private fun YouXuanScreen() {
         regionFilter.isBlank() || listOf(item.country, item.region, item.isp).any { it.contains(regionFilter, ignoreCase = true) }
     }.distinctBy { it.ip }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text("优选IP", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Cloudflare IP 扫描 · 延迟优选 · 网络测速", color = MaterialTheme.colorScheme.secondary)
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("扫描", "收藏", "历史", "测速", "设置").forEach { name ->
-                FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) })
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wideWindow = maxWidth >= 700.dp
+        Row(Modifier.fillMaxSize()) {
+            if (wideWindow) {
+                NavigationRail {
+                    Spacer(Modifier.height(12.dp))
+                    listOf("扫描", "收藏", "历史", "测速", "设置").forEach { name ->
+                        NavigationRailItem(
+                            selected = tab == name,
+                            onClick = { tab = name },
+                            icon = { Text(when (name) { "扫描" -> "⌕"; "收藏" -> "★"; "历史" -> "◷"; "测速" -> "↗"; else -> "⚙" }) },
+                            label = { Text(name) }
+                        )
+                    }
+                }
             }
-        }
-        Spacer(Modifier.height(8.dp))
+            Column(
+                Modifier.weight(1f).fillMaxHeight().padding(
+                    horizontal = if (wideWindow) 24.dp else 16.dp,
+                    vertical = 12.dp
+                )
+            ) {
+                if (!wideWindow) {
+                    Text("优选IP", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Cloudflare IP 扫描 · 延迟优选 · 网络测速", color = MaterialTheme.colorScheme.secondary)
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("扫描", "收藏", "历史", "测速", "设置").forEach { name ->
+                            FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) })
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                Column(
+                    Modifier.fillMaxSize().then(
+                        if (tab == "设置" || tab == "测速") Modifier.verticalScroll(rememberScrollState())
+                        else Modifier
+                    )
+                ) {
 
         if (tab == "设置") {
             Text("扫描设置", fontWeight = FontWeight.SemiBold)
@@ -390,6 +423,7 @@ private fun YouXuanScreen() {
                         }
                     )
                     HorizontalDivider()
+                }
                 }
             }
         }
