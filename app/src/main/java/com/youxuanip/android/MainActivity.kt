@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -65,8 +68,55 @@ private fun YouXuanScreen() {
     var running by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("准备就绪。可扫描 Cloudflare 官方网段，也可输入自定义 IP。") }
     var customText by remember { mutableStateOf("") }
+    var regionFilter by remember { mutableStateOf("") }
+    var scanPort by remember { mutableStateOf("443") }
+    var timeoutMs by remember { mutableStateOf("2500") }
     var speedText by remember { mutableStateOf("尚未测速") }
     var speedResult by remember { mutableStateOf<SpeedResult?>(null) }
+
+
+    val exportConfigLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val config = JSONObject().apply {
+                    put("format", "youxuanip-config")
+                    put("version", 1)
+                    put("favorites", org.json.JSONArray(favorites.toList()))
+                    put("customIps", customText)
+                    put("regionFilter", regionFilter)
+                    put("port", scanPort.toIntOrNull() ?: 443)
+                    put("timeoutMs", timeoutMs.toIntOrNull() ?: 2500)
+                }
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(config.toString(2)) }
+                    ?: error("无法写入所选文件")
+                message = "配置导出成功"
+            }.onFailure { message = "配置导出失败：${it.message}" }
+        }
+    }
+    val importConfigLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("无法读取所选文件")
+                val config = JSONObject(raw)
+                require(config.optString("format") == "youxuanip-config") { "配置文件格式不正确" }
+                customText = config.optString("customIps", "")
+                regionFilter = config.optString("regionFilter", "")
+                scanPort = config.optInt("port", 443).toString()
+                timeoutMs = config.optInt("timeoutMs", 2500).toString()
+                val imported = buildSet {
+                    val array = config.optJSONArray("favorites") ?: org.json.JSONArray()
+                    for (i in 0 until array.length()) add(array.optString(i))
+                }
+                saveFavorites(imported)
+                message = "配置导入成功：收藏 ${imported.size} 个 IP"
+            }.onFailure { message = "配置导入失败：${it.message}" }
+        }
+    }
 
     fun saveFavorites(next: Set<String>) {
         favorites = next
@@ -122,7 +172,7 @@ private fun YouXuanScreen() {
     suspend fun probe(ip: String): ScanResult = withContext(Dispatchers.IO) {
         val start = System.nanoTime()
         try {
-            Socket().use { it.connect(InetSocketAddress(ip, 443), 2500) }
+            Socket().use { it.connect(InetSocketAddress(ip, scanPort.toIntOrNull()?.coerceIn(1, 65535) ?: 443), timeoutMs.toIntOrNull()?.coerceIn(500, 15000) ?: 2500) }
             ScanResult(ip, (System.nanoTime() - start) / 1_000_000, "TCP 443 可连接")
         } catch (_: Exception) {
             ScanResult(ip, null, "超时或不可达")
@@ -132,7 +182,7 @@ private fun YouXuanScreen() {
     suspend fun lookupGeo(item: ScanResult): ScanResult = withContext(Dispatchers.IO) {
         if (item.latencyMs == null) return@withContext item
         try {
-            val url = URL("http://ip-api.com/json/${item.ip}?fields=status,country,regionName,isp")
+            val url = URL("https://ipwho.is/${item.ip}")
             val connection = url.openConnection() as HttpURLConnection
             connection.connectTimeout = 4000
             connection.readTimeout = 4000
@@ -215,12 +265,27 @@ private fun YouXuanScreen() {
         Text("Cloudflare IP 扫描 · 延迟优选 · 网络测速", color = MaterialTheme.colorScheme.secondary)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("扫描", "收藏", "历史", "测速").forEach { name ->
+            listOf("扫描", "收藏", "历史", "测速", "设置").forEach { name ->
                 FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) })
             }
         }
         Spacer(Modifier.height(8.dp))
-        if (tab == "扫描") {
+
+        if (tab == "设置") {
+            Text("扫描设置", fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(value = scanPort, onValueChange = { scanPort = it.filter(Char::isDigit).take(5) },
+                label = { Text("TCP 测试端口") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = timeoutMs, onValueChange = { timeoutMs = it.filter(Char::isDigit).take(5) },
+                label = { Text("单 IP 超时（毫秒）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = regionFilter, onValueChange = { regionFilter = it },
+                label = { Text("地区筛选关键词（国家/地区/运营商）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { exportConfigLauncher.launch("youxuanip-config.json") }) { Text("导出配置") }
+                OutlinedButton(onClick = { importConfigLauncher.launch(arrayOf("application/json", "text/*")) }) { Text("导入配置") }
+            }
+            Text("配置包含收藏 IP、自定义 IP、地区筛选、端口和超时设置。")
+        } else if (tab == "扫描") {
+
             OutlinedTextField(
                 value = customText,
                 onValueChange = { customText = it },
@@ -284,7 +349,7 @@ private fun YouXuanScreen() {
         }
         Spacer(Modifier.height(8.dp))
         Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-        if (tab != "测速") {
+        if (tab != "测速" && tab != "设置") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("结果：${visibleItems.size}", fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
