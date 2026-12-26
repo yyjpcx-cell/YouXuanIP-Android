@@ -277,21 +277,20 @@ private fun YouXuanScreen() {
         SpeedResult(down, up)
     }
 
-    suspend fun measureIpDownload(ip: String): Double = withContext(Dispatchers.IO) {
-        // 每个 IP 只做一次快速探测；限制连接、TLS、首包和总耗时，避免坏 IP 长时间占用队列。
+    // 单次采样函数：用于快速筛选或候选 IP 的精确复测。
+    suspend fun measureIpDownloadSample(ip: String, sampleBytes: Long, totalTimeoutMs: Long): Double = withContext(Dispatchers.IO) {
         val startedAt = System.nanoTime()
-        val deadlineNanos = startedAt + 10_000_000_000L
-        val sampleBytes = 4L * 1024L * 1024L
+        val deadlineNanos = startedAt + totalTimeoutMs * 1_000_000L
         val raw = Socket()
         try {
             raw.tcpNoDelay = true
-            raw.soTimeout = 2500
+            raw.soTimeout = 3000
             raw.connect(InetSocketAddress(ip, 443), 2500)
             check(System.nanoTime() < deadlineNanos) { "连接超时" }
 
             val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(raw, "speed.cloudflare.com", 443, true) as javax.net.ssl.SSLSocket
-            tls.soTimeout = 2500
+            tls.soTimeout = 3000
             tls.sslParameters = tls.sslParameters.apply {
                 serverNames = listOf(SNIHostName("speed.cloudflare.com"))
                 endpointIdentificationAlgorithm = "HTTPS"
@@ -303,7 +302,7 @@ private fun YouXuanScreen() {
             val request = buildString {
                 append("GET /__down?bytes=99999999 HTTP/1.1\\r\\n")
                 append("Host: speed.cloudflare.com\\r\\n")
-                append("User-Agent: YouXuanIP-Android/0.3\\r\\n")
+                append("User-Agent: YouXuanIP-Android/0.4\\r\\n")
                 append("Accept: */*\\r\\n")
                 append("Accept-Encoding: identity\\r\\n")
                 append("Connection: close\\r\\n\\r\\n")
@@ -314,7 +313,7 @@ private fun YouXuanScreen() {
             }
             val input = java.io.BufferedInputStream(tls.inputStream, 32 * 1024)
             fun checkDeadline() {
-                if (System.nanoTime() >= deadlineNanos) error("测速总超时（10 秒）")
+                if (System.nanoTime() >= deadlineNanos) error("测速总超时（${totalTimeoutMs / 1000} 秒）")
             }
             fun readLineAscii(): String {
                 val line = StringBuilder()
@@ -357,8 +356,7 @@ private fun YouXuanScreen() {
             val buffer = ByteArray(32 * 1024)
             var total = 0L
             if (chunked) {
-                var finished = false
-                while (!finished && total < sampleBytes) {
+                while (total < sampleBytes) {
                     checkDeadline()
                     val sizeLine = readLineAscii().substringBefore(';').trim()
                     val chunkSize = sizeLine.toLongOrNull(16) ?: error("无效的 HTTP 分块长度")
@@ -374,10 +372,8 @@ private fun YouXuanScreen() {
                         total += n
                         remaining -= n
                     }
-                    if (total < sampleBytes) {
-                        if (input.read() != 13 || input.read() != 10) error("HTTP 分块结束符异常")
-                    } else {
-                        finished = true
+                    if (total < sampleBytes && (input.read() != 13 || input.read() != 10)) {
+                        error("HTTP 分块结束符异常")
                     }
                 }
             } else {
@@ -399,6 +395,13 @@ private fun YouXuanScreen() {
         } finally {
             runCatching { raw.close() }
         }
+    }
+
+    // 两阶段测速：4 MiB 快速初筛；达到 30 Mbps 的候选 IP 再用 16 MiB 精确复测。
+    suspend fun measureIpDownload(ip: String): Double {
+        val quickMbps = measureIpDownloadSample(ip, 4L * 1024L * 1024L, 10L)
+        if (quickMbps < 30.0) return quickMbps
+        return measureIpDownloadSample(ip, 16L * 1024L * 1024L, 12L)
     }
     val visibleItems = when (tab) {
         "收藏" -> results.filter { result -> result.ip in favorites } + history.filter { historic -> historic.ip in favorites && results.none { result -> result.ip == historic.ip } }
