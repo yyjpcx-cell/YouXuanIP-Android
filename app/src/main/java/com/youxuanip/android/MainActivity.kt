@@ -339,7 +339,10 @@ private fun YouXuanScreen() {
                 minLines = 2,
                 maxLines = 4
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Button(enabled = !running, onClick = {
                     scope.launch {
                         try {
