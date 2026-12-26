@@ -319,7 +319,7 @@ private fun YouXuanScreen() {
         regionFilter.isBlank() || listOf(item.country, item.region, item.isp).any { it.contains(regionFilter, ignoreCase = true) }
     }.distinctBy { it.ip }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         val wideWindow = maxWidth >= 700.dp
         Row(Modifier.fillMaxSize()) {
             if (wideWindow) {
